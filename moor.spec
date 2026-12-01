@@ -1,6 +1,6 @@
 Name:    moor
 Summary: Simple UTF-8 pager with sensible defaults
-Version: 2.19.8
+Version: 2.19.9
 Release: 1%{?dist}
 License: BSD-2-Clause
 URL:     https://github.com/walles/moor
@@ -44,6 +44,8 @@ install -m 644 %{name}.1.gz %{buildroot}%{_mandir}/man1
 %{_mandir}/man1/%{name}.1.gz
 
 %changelog
+* Tue Dec 01 2026 - Danie de Jager <danie.dejager@gmail.com> - 2.19.9-1
+- Smoother sideways scrolling with mouse and trackpad
 * Wed Nov 25 2026 - Danie de Jager <danie.dejager@gmail.com> - 2.19.8-1
 - Improve the reload experience
 * Sun Nov 15 2026 - Danie de Jager <danie.dejager@gmail.com> - 2.19.7-1
