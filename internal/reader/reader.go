@@ -18,7 +18,7 @@ import (
 	"github.com/walles/moor/v2/internal/reader/readsummary"
 	"github.com/walles/moor/v2/internal/util"
 
-	"github.com/alecthomas/chroma/v2"
+	"github.com/alecthomas/chroma/v3"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -167,6 +167,9 @@ type ReaderImpl struct {
 
 	// Set to true when the file has been rewritten, see WantsReload()
 	reloadWanted atomic.Bool
+
+	// Set once IsManPage() knows its answer
+	isManPage atomic.Pointer[bool]
 
 	// The stream we are reading from, if it can be closed at all. We own it, so
 	// we close it either once we're done reading it or when this reader is

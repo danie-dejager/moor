@@ -5,7 +5,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/alecthomas/chroma/v2"
+	"github.com/alecthomas/chroma/v3"
 	log "github.com/sirupsen/logrus"
 	"github.com/walles/twin"
 
@@ -45,21 +45,12 @@ func defaultUiStyles() uiStyles {
 
 var theme = defaultUiStyles()
 
-// setStyle sets updateMe from the envVarName environment variable if that is
-// set, otherwise from fallback. If neither is usable, updateMe is left as is.
-//
-// name is a human readable name of the style, used for logging.
-func setStyle(name string, updateMe *twin.Style, envVarName string, fallback *twin.Style) {
+// lessTermcapStyle returns the style from the envVarName environment variable,
+// or nil if that is unset or invalid.
+func lessTermcapStyle(envVarName string) *twin.Style {
 	envValue := os.Getenv(envVarName)
 	if envValue == "" {
-		if fallback == nil {
-			log.Trace(name, " style left at default: ", *updateMe)
-			return
-		}
-
-		*updateMe = *fallback
-		log.Trace(name, " style set from Chroma: ", *updateMe)
-		return
+		return nil
 	}
 
 	style, err := TermcapToStyle(envValue)
@@ -68,14 +59,32 @@ func setStyle(name string, updateMe *twin.Style, envVarName string, fallback *tw
 			"Ignoring invalid ", envVarName,
 			": ", strings.ReplaceAll(envValue, "\x1b", "ESC"),
 			": ", err,
-			", keeping ", name,
-			" style: ", *updateMe,
 		)
+		return nil
+	}
+
+	return &style
+}
+
+// setStyle sets updateMe from envStyle if that is set, otherwise from
+// fallback. If neither is set, updateMe is left as is.
+//
+// name is a human readable name of the style, and envVarName the environment
+// variable envStyle came from. Both are used for logging.
+func setStyle(name string, updateMe *twin.Style, envVarName string, envStyle *twin.Style, fallback *twin.Style) {
+	if envStyle != nil {
+		*updateMe = *envStyle
+		log.Trace(name, " style set from ", envVarName, ": ", *updateMe)
 		return
 	}
 
-	*updateMe = style
-	log.Trace(name, " style set from ", envVarName, ": ", *updateMe)
+	if fallback == nil {
+		log.Trace(name, " style left at default: ", *updateMe)
+		return
+	}
+
+	*updateMe = *fallback
+	log.Trace(name, " style set from Chroma: ", *updateMe)
 }
 
 // With exact set, only return a style if the Chroma formatter has an explicit
@@ -98,7 +107,7 @@ func twinStyleFromChroma(
 	}
 
 	formatted := stringBuilder.String()
-	cells := textstyles.StyledRunesFromString(twin.StyleDefault, formatted, nil, 0).StyledRunes
+	cells := textstyles.StyledRunesFromString(textstyles.Styling{}, formatted, nil, 0).StyledRunes
 	if len(cells) != 1 {
 		log.Warnf("Chroma formatter didn't return exactly one cell: %#v", cells)
 		return nil
@@ -126,44 +135,98 @@ func twinStyleFromChroma(
 	return nil
 }
 
+// The theme's style for token. If the theme has none, plain text with attr
+// added, so that man page bold and underline still show.
+func manPageStyleFromChroma(
+	terminalBackground *twin.Color,
+	chromaStyle *chroma.Style,
+	chromaFormatter chroma.Formatter,
+	chromaToken chroma.TokenType,
+	attr twin.AttrMask,
+) *twin.Style {
+	style := twinStyleFromChroma(terminalBackground, chromaStyle, chromaFormatter, chromaToken, true)
+	if style != nil {
+		return style
+	}
+
+	plainText := twinStyleFromChroma(terminalBackground, chromaStyle, chromaFormatter, chroma.None, false)
+	if plainText == nil {
+		return nil
+	}
+
+	return ptr.To(plainText.WithAttr(attr))
+}
+
+// The theme's style for a man page element, like links or options. Nil if the
+// theme has none. Then the element gets no style of its own, and looks like
+// any other man page text.
+func manPageElementStyle(
+	name string,
+	terminalBackground *twin.Color,
+	chromaStyle *chroma.Style,
+	chromaFormatter chroma.Formatter,
+	chromaToken chroma.TokenType,
+) *twin.Style {
+	style := twinStyleFromChroma(terminalBackground, chromaStyle, chromaFormatter, chromaToken, true)
+	if style == nil {
+		log.Trace("Man page ", name, " style left unset, Chroma style has none")
+	} else {
+		log.Trace("Man page ", name, " style set from Chroma: ", *style)
+	}
+	return style
+}
+
 // consumeLessTermcapEnvs parses LESS_TERMCAP_xx environment variables and
 // adapts the moor output accordingly.
 func consumeLessTermcapEnvs(terminalBackground *twin.Color, chromaStyle *chroma.Style, chromaFormatter chroma.Formatter) {
 	// Requested here: https://github.com/walles/moor/issues/14
 
+	md := lessTermcapStyle("LESS_TERMCAP_md")
+	us := lessTermcapStyle("LESS_TERMCAP_us")
+
 	setStyle(
 		"Man page bold",
 		&textstyles.ManPageBold,
 		"LESS_TERMCAP_md",
-		twinStyleFromChroma(terminalBackground, chromaStyle, chromaFormatter, chroma.GenericStrong, false),
+		md,
+		manPageStyleFromChroma(terminalBackground, chromaStyle, chromaFormatter, chroma.GenericStrong, twin.AttrBold),
 	)
 	setStyle(
 		"Man page heading",
 		&textstyles.ManPageHeading,
 		"LESS_TERMCAP_md",
-		twinStyleFromChroma(terminalBackground, chromaStyle, chromaFormatter, chroma.GenericHeading, false),
+		md,
+		manPageStyleFromChroma(terminalBackground, chromaStyle, chromaFormatter, chroma.GenericHeading, twin.AttrBold),
 	)
 	setStyle(
 		"Man page underline",
 		&textstyles.ManPageUnderline,
 		"LESS_TERMCAP_us",
-		twinStyleFromChroma(terminalBackground, chromaStyle, chromaFormatter, chroma.GenericUnderline, false),
+		us,
+		manPageStyleFromChroma(terminalBackground, chromaStyle, chromaFormatter, chroma.GenericUnderline, twin.AttrUnderline),
 	)
 
-	// Since theme.standout defaults to nil we can't just pass it to setStyle().
-	// Instead we give it special treatment here and set it only if its
-	// environment variable is set.
+	// People who set LESS_TERMCAP_md or LESS_TERMCAP_us expect moor to color
+	// man pages like less does, so that turns off moor's own styling of man
+	// page elements
+	textstyles.ManPageLink = nil
+	textstyles.ManPageOption = nil
+	if md != nil || us != nil {
+		log.Trace("Man page element styles left unset because of LESS_TERMCAP_md / LESS_TERMCAP_us")
+	} else {
+		// Chroma's Markdown lexer uses NameTag for link text
+		textstyles.ManPageLink = manPageElementStyle("link", terminalBackground, chromaStyle, chromaFormatter, chroma.NameTag)
+		textstyles.ManPageOption = manPageElementStyle("option", terminalBackground, chromaStyle, chromaFormatter, chroma.NameAttribute)
+	}
+
+	// theme.standout defaults to nil, so it is set only if its environment
+	// variable is.
 	//
 	// Ref: https://github.com/walles/moor/issues/171
-	envValue := os.Getenv("LESS_TERMCAP_so")
-	if envValue != "" {
-		style, err := TermcapToStyle(envValue)
-		if err == nil {
-			log.Trace("Standout style set from LESS_TERMCAP_so: ", style)
-			theme.standout = &style
-		} else {
-			log.Info("Ignoring invalid LESS_TERMCAP_so: ", strings.ReplaceAll(envValue, "\x1b", "ESC"), ": ", err)
-		}
+	standout := lessTermcapStyle("LESS_TERMCAP_so")
+	if standout != nil {
+		log.Trace("Standout style set from LESS_TERMCAP_so: ", *standout)
+		theme.standout = standout
 	}
 }
 
@@ -318,7 +381,7 @@ func TermcapToStyle(termcap string) (twin.Style, error) {
 	termcap = strings.ReplaceAll(termcap, "ESC", "\x1b")
 
 	// Add a character to be sure we have one to take the format from
-	cells := textstyles.StyledRunesFromString(twin.StyleDefault, termcap+"x", nil, 0).StyledRunes
+	cells := textstyles.StyledRunesFromString(textstyles.Styling{}, termcap+"x", nil, 0).StyledRunes
 	if len(cells) != 1 {
 		return twin.StyleDefault, fmt.Errorf("Expected styling only and no text")
 	}

@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/alecthomas/chroma/v2"
+	"github.com/alecthomas/chroma/v3"
 	log "github.com/sirupsen/logrus"
 	"github.com/walles/twin"
 
@@ -498,6 +498,22 @@ func (p *Pager) Reader() reader.Reader {
 		return _HelpReader
 	}
 	return &p.filteringReader
+}
+
+// Whether the input in the current view looks like a man page. Looks at the
+// input even while the help text is showing.
+func (p *Pager) haveLoadedManPage() bool {
+	if p.currentView >= len(p.views) {
+		// Some tests set up a pager without any views
+		return false
+	}
+
+	currentReader := p.views[p.currentView].reader
+	if currentReader == nil {
+		return false
+	}
+
+	return currentReader.IsManPage()
 }
 
 // Reload the current file from disk, and scroll back to where we were once the
@@ -1148,7 +1164,7 @@ func (p *Pager) fitsOnOneScreen() bool {
 
 	lines := reader.GetLines(linemetadata.Index{}, reader.GetLineCount())
 	for _, line := range lines.Lines {
-		rendered := line.HighlightedTokens(twin.StyleDefault, twin.StyleDefault, search.Search{}, width+1).StyledRunes
+		rendered := line.HighlightedTokens(textstyles.Styling{}, twin.StyleDefault, search.Search{}, width+1).StyledRunes
 		if len(rendered) > width {
 			// This line is too long to fit on one screen line, no fit
 			return false

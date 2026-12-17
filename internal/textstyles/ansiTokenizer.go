@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/walles/twin"
 
@@ -35,10 +36,35 @@ func manPageStyleDefaults() (bold twin.Style, underline twin.Style, heading twin
 		twin.StyleDefault.WithAttr(twin.AttrBold)
 }
 
+// How unprintable characters are highlighted with UnprintableStyleHighlight.
+// Specs: https://en.wikipedia.org/wiki/ANSI_escape_code#3-bit_and_4-bit
+var styleUnprintable = twin.StyleDefault.WithBackground(twin.NewColor16(1)).WithForeground(twin.NewColor16(7))
+
+// Style for man page cross-references, like "ls(1)", and URLs. Configured
+// from styling.go. With nil, they get no style of their own, and look like any
+// other bold, underlined or plain man page text.
+var ManPageLink *twin.Style
+
+// Style for man page options, like "--all". Configured from styling.go. With
+// nil, they get no style of their own, and look like any other bold or
+// underlined man page text.
+var ManPageOption *twin.Style
+
 // ResetManPageStyles restores the man page styles to their defaults. Meant for
 // tests that change them, so that they don't leak into other tests.
 func ResetManPageStyles() {
 	ManPageBold, ManPageUnderline, ManPageHeading = manPageStyleDefaults()
+	ManPageLink = nil
+	ManPageOption = nil
+}
+
+// How to style the text of one input
+type Styling struct {
+	// How text without any formatting of its own is styled
+	PlainText twin.Style
+
+	// True if the input is a man page
+	ManPage bool
 }
 
 // This is what less (version 581.2 on macOS) defaults to
@@ -140,7 +166,11 @@ func StripFormatting(s string, lineIndex linemetadata.Index) string {
 // With a limit set, the returned Trailer is only accurate if fewer than
 // maxCellsCount cells came back. A full result fills the row, so there is
 // nothing left for the trailer to paint.
-func StyledRunesFromString(plainTextStyle twin.Style, s string, lineIndex *linemetadata.Index, maxCellsCount int) StyledRunesWithTrailer {
+func StyledRunesFromString(styling Styling, s string, lineIndex *linemetadata.Index, maxCellsCount int) StyledRunesWithTrailer {
+	// No styling.ManPage check here. Backspace overstrike is man page output
+	// by itself, also in fragments like "man ls | grep -A3 OPTIONS" that man
+	// page detection misses. SGR headings do need the check, since whole-line
+	// SGR bold, like "ERROR", is common elsewhere.
 	manPageHeading := manPageHeadingFromString(s)
 	if manPageHeading != nil {
 		return *manPageHeading
@@ -152,10 +182,18 @@ func StyledRunesFromString(plainTextStyle twin.Style, s string, lineIndex *linem
 	}
 	cells := make([]CellWithMetadata, 0, capacity)
 
-	// Specs: https://en.wikipedia.org/wiki/ANSI_escape_code#3-bit_and_4-bit
-	styleUnprintable := twin.StyleDefault.WithBackground(twin.NewColor16(1)).WithForeground(twin.NewColor16(7))
+	// For man page heading detection. Decided from the SGR styles, since
+	// ManPageBold may look just like plain text.
+	allTextIsBold := true
 
-	trailer := styledStringsFromString(plainTextStyle, s, lineIndex, maxCellsCount, func(str string, style twin.Style) int {
+	trailer := styledStringsFromString(styling.PlainText, s, lineIndex, maxCellsCount, func(str string, style twin.Style) int {
+		if styling.ManPage {
+			if !isSgrBold(style, styling.PlainText) && strings.TrimSpace(str) != "" {
+				allTextIsBold = false
+			}
+			style = manPageStyleFromSgr(style, styling.PlainText)
+		}
+
 		// Ask only for the cells we still have room for
 		remainingCellsCount := 0 // Zero means no limit
 		if maxCellsCount > 0 {
@@ -237,6 +275,24 @@ func StyledRunesFromString(plainTextStyle twin.Style, s string, lineIndex *linem
 		return len(cells)
 	})
 
+	// A full result may have been cut short, so we can't tell whether the rest
+	// of the line would still be a heading
+	complete := maxCellsCount == 0 || len(cells) < maxCellsCount
+
+	// Like parseManPageHeading(): all bold, starting at the first column
+	startsAtFirstColumn := len(cells) > 0 && !unicode.IsSpace(cells[0].Rune)
+	if styling.ManPage && complete && allTextIsBold && startsAtFirstColumn {
+		for i := range cells {
+			cells[i].Style = ManPageHeading.WithHyperlink(cells[i].Style.HyperlinkURL())
+		}
+	} else if styling.ManPage {
+		styleManPageOptions(cells, styling.PlainText)
+
+		// After options, so that URLs win over them
+		styleManPageUrls(cells)
+		styleManPageCrossReferences(cells)
+	}
+
 	return StyledRunesWithTrailer{
 		StyledRunes: cells,
 		Trailer:     trailer,
@@ -281,6 +337,55 @@ func consumeEmboldened(runes *lazyRunes, consume func(*lazyRunes) *twin.StyledRu
 	}
 }
 
+// Merge ManPageUnderline attributes into ManPageBold to form boldUnderline.
+// Based on the screenshots here: https://github.com/walles/moor/issues/310
+func manPageBoldUnderline() twin.Style {
+	boldUnderline := ManPageBold
+	if ManPageUnderline.HasAttr(twin.AttrUnderline) {
+		boldUnderline = boldUnderline.WithAttr(twin.AttrUnderline)
+	}
+	if ManPageUnderline.HasAttr(twin.AttrItalic) {
+		boldUnderline = boldUnderline.WithAttr(twin.AttrItalic)
+	}
+	return boldUnderline
+}
+
+// Man pages from groff with SGR output, the Linux default, come with SGR bold
+// and underline. Give those the same styles as backspace encoded bold and
+// underline. Hyperlinks are kept. Anything else, like a color, is left alone.
+func manPageStyleFromSgr(style twin.Style, plainTextStyle twin.Style) twin.Style {
+	if !isSgrBoldOrUnderline(style, plainTextStyle) {
+		return style
+	}
+
+	bold := style.HasAttr(twin.AttrBold)
+	underline := style.HasAttr(twin.AttrUnderline)
+	switch {
+	case bold && underline:
+		return manPageBoldUnderline().WithHyperlink(style.HyperlinkURL())
+	case bold:
+		return ManPageBold.WithHyperlink(style.HyperlinkURL())
+	case underline:
+		return ManPageUnderline.WithHyperlink(style.HyperlinkURL())
+	default:
+		return style
+	}
+}
+
+// True if style is plain text with nothing but bold and / or underline, and
+// maybe a hyperlink, added
+func isSgrBoldOrUnderline(style twin.Style, plainTextStyle twin.Style) bool {
+	base := style.WithHyperlink(nil).WithoutAttr(twin.AttrBold).WithoutAttr(twin.AttrUnderline)
+	return base == plainTextStyle || base == twin.StyleDefault
+}
+
+// True if style is plain text with nothing but bold added
+func isSgrBold(style twin.Style, plainTextStyle twin.Style) bool {
+	return style.HasAttr(twin.AttrBold) &&
+		!style.HasAttr(twin.AttrUnderline) &&
+		isSgrBoldOrUnderline(style, plainTextStyle)
+}
+
 // Consume '_<x<x', where '<' is backspace and the result is a bold underlined 'x'
 func consumeBoldUnderline(runes *lazyRunes) *twin.StyledRune {
 	if runes.getRelative(4) == nil {
@@ -316,15 +421,7 @@ func consumeBoldUnderline(runes *lazyRunes) *twin.StyledRune {
 		return nil
 	}
 
-	// Merge ManPageUnderline attributes into ManPageBold to form boldUnderline.
-	// Based on the screenshots here: https://github.com/walles/moor/issues/310
-	boldUnderline := ManPageBold
-	if ManPageUnderline.HasAttr(twin.AttrUnderline) {
-		boldUnderline = boldUnderline.WithAttr(twin.AttrUnderline)
-	}
-	if ManPageUnderline.HasAttr(twin.AttrItalic) {
-		boldUnderline = boldUnderline.WithAttr(twin.AttrItalic)
-	}
+	boldUnderline := manPageBoldUnderline()
 
 	// We have a match!
 	result := &twin.StyledRune{

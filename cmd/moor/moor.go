@@ -14,10 +14,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/alecthomas/chroma/v2"
-	"github.com/alecthomas/chroma/v2/formatters"
-	"github.com/alecthomas/chroma/v2/lexers"
-	"github.com/alecthomas/chroma/v2/styles"
+	"github.com/alecthomas/chroma/v3"
+	"github.com/alecthomas/chroma/v3/formatters"
+	"github.com/alecthomas/chroma/v3/lexers"
+	"github.com/alecthomas/chroma/v3/styles"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/term"
 
@@ -122,7 +122,7 @@ func parseLexerOption(lexerOption string) (chroma.Lexer, error) {
 }
 
 func parseStyleOption(styleOption string) (*chroma.Style, error) {
-	style, ok := styles.Registry[styleOption]
+	style, ok := styles.Lookup(styleOption)
 	if !ok {
 		return &chroma.Style{}, fmt.Errorf(
 			"Pick a style from here: https://xyproto.github.io/splash/docs/longer/all.html")
@@ -183,7 +183,7 @@ func parseUnprintableStyle(styleOption string) (textstyles.UnprintableStyleT, er
 func parseScrollHint(scrollHint string) (textstyles.CellWithMetadata, error) {
 	scrollHint = strings.ReplaceAll(scrollHint, "ESC", "\x1b")
 
-	parsedTokens := textstyles.StyledRunesFromString(twin.StyleDefault, scrollHint, nil, 0).StyledRunes
+	parsedTokens := textstyles.StyledRunesFromString(textstyles.Styling{}, scrollHint, nil, 0).StyledRunes
 	if len(parsedTokens) == 1 {
 		return parsedTokens[0], nil
 	}
